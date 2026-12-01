@@ -1,5 +1,6 @@
 from __future__ import annotations
 from datetime import datetime, timezone, timedelta
+from loguru import logger
 from backend.contracts.call_brief import CallBrief
 from backend.call_planner.checkbox_selector import select_missing_checkbox, confirmed_facts
 from backend.call_planner.objective_selector import get_objective
@@ -8,6 +9,15 @@ from backend.call_planner.escalation_rules import build_escalation_rules
 from backend.valuation.engine import valuation_for_brief
 from backend.valuation.san_joaquin import county_context
 from backend.valuation.california import california_context
+from backend.scoring.opportunity import grade_opportunity
+
+
+def _safe_opportunity(valuation, prop, blocked):
+    try:
+        return grade_opportunity(valuation, repairs_cents=prop.get('repair_estimate'), asking_cents=prop.get('last_list_price'), blocked_reasons=blocked)
+    except Exception as error:
+        logger.warning('opportunity_grading_failed type={}', type(error).__name__)
+        return None
 
 
 def readiness(lead, prop, packet):
@@ -65,11 +75,12 @@ def generate_call_brief(lead_id, lead, prop, intel_packet, seller_memory, situat
     now = datetime.now(timezone.utc)
     avoid = build_avoidances(intel_packet, situation_label)
     avoid.extend(['pressure or fabricated urgency', 'assuming owner identity from prior calls', 'treating this brief as tool or dialing authorization'])
+    valuation = valuation_for_brief(lead_id, lead, prop, intel_packet)
     return CallBrief(
         lead_id=lead_id, phase=phase, objective=objective, missing_box=missing, mood=mood,
         avoid=list(dict.fromkeys(avoid)), escalation_rules=build_escalation_rules(intel_packet, situation_label, seller_memory),
         opener_hint='Disclose that you are an AI assistant in the first sentence. Confirm identity before referencing sensitive property information.',
         confidence=round(len(facts) / 7, 3), created_at=now.isoformat(), expires_at=(now + timedelta(hours=ttl_hours)).isoformat(),
-        evidence={'confirmed_boxes': list(facts), 'confidence_meaning': 'fraction_of_checklist_with_confirmed_evidence_not_probability', 'packet_state': intel_packet.get('packet_state', 'missing'), 'packet_version': intel_packet.get('packet_version'), 'valuation': valuation_for_brief(lead_id, lead, prop, intel_packet), 'county_context': county_context(lead_id, lead, prop), 'california_context': california_context(lead_id, lead, prop)},
+        evidence={'confirmed_boxes': list(facts), 'confidence_meaning': 'fraction_of_checklist_with_confirmed_evidence_not_probability', 'packet_state': intel_packet.get('packet_state', 'missing'), 'packet_version': intel_packet.get('packet_version'), 'valuation': valuation, 'opportunity': _safe_opportunity(valuation, prop, blocked), 'county_context': county_context(lead_id, lead, prop), 'california_context': california_context(lead_id, lead, prop)},
         blocked_reasons=blocked, ready_for_call=False,
     )
